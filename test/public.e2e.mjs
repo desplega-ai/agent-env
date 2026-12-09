@@ -305,10 +305,11 @@ if (mode === 'tcp') {
   }));
 
   const stackUp = await cli(['up', '--name', 'pub-stack', ...ssh], { cwd: composeDir });
-  const stackWebHost = `pub-stack.${domain}`;
-  const stackApiHost = `pub-stack--api.${domain}`;
-  assert.equal(stackUp.services.web.publicUrl, `https://${stackWebHost}`);
+  // docker compose config --format json orders services alphabetically (api, db, web), so api is primary HTTP.
+  const stackApiHost = `pub-stack.${domain}`;
+  const stackWebHost = `pub-stack--web.${domain}`;
   assert.equal(stackUp.services.api.publicUrl, `https://${stackApiHost}`);
+  assert.equal(stackUp.services.web.publicUrl, `https://${stackWebHost}`);
   assert.equal(stackUp.services.db.publicUrl, undefined, 'TCP service must not have a publicUrl.');
 
   const stackRouteFile = join(boxConfig.dir, `${owner}--pub-stack.caddy`);
