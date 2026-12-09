@@ -3,7 +3,7 @@
 ## What you get
 
 `agent-env up --public <domain>` publishes every HTTP service of an instance at `https://<instance>.<domain>` for the primary HTTP service and `https://<instance>--<service>.<domain>` for every additional HTTP service.
-Team-only HTTP Basic auth is enabled by default through a box-owned Caddy snippet.
+HTTP Basic auth is enabled by default through a box-owned Caddy snippet; the default snippet exempts `OPTIONS` preflights and requests carrying an `Authorization: Bearer ...` header (see [Preview password](#preview-password) for the caveat and strict variant).
 `agent-env` writes one site file per instance in `/etc/caddy/agent-env.d/`, validates the full Caddy config before reloading, reloads Caddy, and deletes the file on `down` or `rm`.
 Default localhost routing and the `.localhost` proxy stay unchanged.
 
@@ -29,7 +29,7 @@ sudo apt-get update
 sudo apt-get install -y caddy
 ```
 
-Create a minimal `/etc/caddy/Caddyfile` with your email, the auth snippet, and the route import:
+Create a minimal `/etc/caddy/Caddyfile` with your email, the auth snippet (for stacks with Bearer-auth APIs such as the Agent Swarm example; see [Preview password](#preview-password) for the strict variant), and the route import:
 
 ```caddyfile
 {
@@ -131,8 +131,21 @@ Paste the hash into the `(agent_env_auth)` snippet in `/etc/caddy/Caddyfile` and
 
 Rotate the password by replacing the hash in `/etc/caddy/Caddyfile`, validating, and reloading Caddy.
 
-The default snippet exempts `OPTIONS` preflight requests and requests carrying `Authorization: Bearer ...`.
-This keeps CORS preflights working and allows APIs that authenticate with their own Bearer token to receive requests without Basic auth conflicts.
+The snippet above is for stacks whose APIs authenticate with their own Bearer token (such as the Agent Swarm example): it exempts `OPTIONS` preflight requests and any request carrying `Authorization: Bearer ...`.
+Because Caddy does not validate the token, sending `Authorization: Bearer <anything>` is a one-header bypass around Basic auth for every service that does not validate Bearer tokens itself (for example, an unauthenticated web UI). `OPTIONS` requests also reach the upstream unauthenticated.
+
+On boxes whose previews have no Bearer-auth API, use this strict variant instead (same snippet, without the `Bearer` exemption):
+
+```caddyfile
+(agent_env_auth) {
+	@team_gate {
+		not method OPTIONS
+	}
+	basic_auth @team_gate {
+		preview <bcrypt hash from caddy hash-password>
+	}
+}
+```
 
 To disable auth for a single instance, set `"public": { "domain": "<domain>", "auth": false }` in `agent-env.json`.
 There is no CLI flag to disable auth; `agent-env list` marks those instances with `auth: off`.
