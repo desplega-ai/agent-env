@@ -437,6 +437,18 @@ The dashboard displays instances, service health, addresses, synchronization sta
 Automatic refresh is optional and persists in browser storage. The dashboard accepts local read-only requests.
 Application pages contain no injected browser controls.
 
+## Public previews
+
+Publish HTTP services to a wildcard domain through Caddy on the target host:
+
+```sh
+agent-env up --name demo --ssh my-box --public env.example.com
+```
+
+Each HTTP service becomes reachable at `https://<name>.<domain>` (primary) and `https://<name>--<service>.<domain>` (additional HTTP services), gated by a box-owned Caddy auth snippet by default.
+`agent-env` validates the full Caddyfile before every reload and removes the route file on `down` or `rm`.
+See the [public preview setup guide](docs/public-previews.md) for one-time box setup, DNS, auth, and troubleshooting.
+
 ## Lifecycle and provider boundaries
 
 Docker and Compose save a resource plan before creating services.

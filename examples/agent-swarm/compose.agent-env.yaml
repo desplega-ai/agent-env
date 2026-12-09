@@ -29,8 +29,8 @@ services:
       NODE_ENV: development
       PORT: "3013"
       MCP_BASE_URL: http://api:3013
-      APP_URL: http://localhost:4574
-      CORS_ALLOWED_ORIGINS: http://localhost:4574,http://${AGENT_SWARM_INSTANCE:-swarm-example}.localhost:4574
+      APP_URL: ${AGENT_ENV_PUBLIC_URL_UI:-http://localhost:4574}
+      CORS_ALLOWED_ORIGINS: http://localhost:4574,http://${AGENT_SWARM_INSTANCE:-swarm-example}.localhost:4574${AGENT_ENV_PUBLIC_URL_UI:+,${AGENT_ENV_PUBLIC_URL_UI}}
       DESPLEGA_TELEMETRY_ENV: test
       ANONYMIZED_TELEMETRY: "false"
       CAPABILITIES: core,task,kv,skills,repo

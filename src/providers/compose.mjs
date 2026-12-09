@@ -10,6 +10,7 @@ import { run } from '../system.mjs';
 import { shouldSync } from '../source-paths.mjs';
 import { checkDocker } from '../prerequisites.mjs';
 import { routeProtocol } from '../route-protocol.mjs';
+import { publicEnvVars } from '../public.mjs';
 
 export async function detectComposeFiles(cwd) {
   for (const name of ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml']) {
@@ -131,7 +132,16 @@ export function composeServiceMetadata(model, compose = {}) {
 }
 export async function resolveComposeSpec(spec) {
   await checkDocker({ compose: true });
-  const model = await parseCompose(spec);
+  let model = await parseCompose(spec);
+  let services = composeServiceMetadata(model, spec.compose);
+  if (spec.public) {
+    const publicEnv = publicEnvVars({ ...spec, services });
+    if (Object.keys(publicEnv).length) {
+      spec = { ...spec, env: { ...publicEnv, ...spec.env } };
+      model = await parseCompose(spec);
+      services = composeServiceMetadata(model, spec.compose);
+    }
+  }
   const environment = await interpolationEnvironment(spec);
   const keys = new Set([...Object.keys(spec.env ?? {}), ...await interpolationKeys(spec)]);
   const sensitiveValues = [...(spec.sensitiveValues ?? [])];
@@ -172,7 +182,7 @@ export async function resolveComposeSpec(spec) {
     if (resource.file) sensitiveValues.push(await readFile(resolve(spec.cwd, resource.file.replaceAll('$$', '$')), 'utf8'));
   }
   // Capture the resolved model before the CLI sends it to a daemon with another shell environment.
-  return { ...spec, sensitiveValues: [...new Set(sensitiveValues.filter(value => typeof value === 'string' && value))].sort(), compose: { ...spec.compose, model, environment: captured }, services: composeServiceMetadata(model, spec.compose) };
+  return { ...spec, sensitiveValues: [...new Set(sensitiveValues.filter(value => typeof value === 'string' && value))].sort(), compose: { ...spec.compose, model, environment: captured }, services };
 }
 
 async function checkoutPath(spec, source, workspace, transferredSeparately = false) {

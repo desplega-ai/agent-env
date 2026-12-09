@@ -29,6 +29,17 @@ if [[ -f "$work/s3-container" ]]; then
     status=1
   fi
 fi
+if [[ -f "$work/caddy/caddy.pid" ]]; then
+  pid=$(cat "$work/caddy/caddy.pid")
+  if ps -p "$pid" >/dev/null 2>&1; then
+    if ps -p "$pid" -o args= | grep -F -- "$work/caddy/" >/dev/null; then
+      kill "$pid" || status=1
+    else
+      echo 'Cleanup refused a Caddy PID with a different configuration.' >&2
+      status=1
+    fi
+  fi
+fi
 if [[ -f "$work/ssh/sshd.pid" ]]; then
   pid=$(cat "$work/ssh/sshd.pid")
   # Check the private configuration path before terminating a recorded process.

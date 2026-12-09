@@ -15,6 +15,7 @@ import { delay } from '../src/system.mjs';
 import { skillCommand } from '../src/skill.mjs';
 import { checkLocalRuntime } from '../src/prerequisites.mjs';
 import { listStorage, mutateStorage, resolveStorage, storageContext, checkStorage, scrubStorage } from '../src/storage.mjs';
+import { PUBLIC_BOX_DEFAULTS, validatePublicBox } from '../src/public.mjs';
 
 const help = `agent-env: development services with stable localhost addresses
 
@@ -42,6 +43,7 @@ const help = `agent-env: development services with stable localhost addresses
   agent-env down NAME | --all          Stop services and retain data
   agent-env fork SOURCE DEST [--worktree PATH]  Fork stopped data and optional source files
   agent-env rm NAME [--purge]          Remove instances, optionally data
+  agent-env public prune [--ssh HOST] [--all-owners] [--dry-run]  Remove stale Caddy preview routes
   agent-env daemon stop               Stop routing and retain services
 
 Options:
@@ -53,6 +55,7 @@ Options:
   --version                         Show the installed package version
   --compose-file FILE, --profile NAME (repeat for multiple files or profiles)
   --https, --https-port PORT, --no-watch, --timeout SECONDS (startup, default 60)
+  --public DOMAIN                   Publish HTTP services at https://<name>.<DOMAIN> through Caddy on the target host
   --worktree PATH, --branch BRANCH, --ref REF
   --endpoint URL, --omit-mounts, --all, --purge
   --accept-uncertain                rm NAME only, after verifying allocation has stopped
@@ -124,10 +127,12 @@ function display(result, json) {
   else if ('output' in result) console.log(result.output);
   else if (result.message) console.log(result.message);
   else if (result.name) {
-    console.log(`${result.name} (${result.host}, ${result.connected ? 'connected' : result.running ? 'disconnected' : 'stopped'})`);
+    const publicMeta = result.public ? `, public${result.public.auth === 'off' ? ' auth: off' : ''}` : '';
+    console.log(`${result.name} (${result.host}, ${result.connected ? 'connected' : result.running ? 'disconnected' : 'stopped'}${publicMeta})`);
     for (const [name, service] of Object.entries(result.services)) {
-      console.log(`  ${name.padEnd(12)} ${service.httpsUrl ?? service.url ?? 'internal'}${service.selected ? '  [localhost selected]' : ''}${result.status ? `  ${result.status[name]}` : ''}`);
+      console.log(`  ${name.padEnd(12)} ${service.httpsUrl ?? service.url ?? 'internal'}${service.publicUrl ? `  ${service.publicUrl}` : ''}${service.selected ? '  [localhost selected]' : ''}${result.status ? `  ${result.status[name]}` : ''}`);
     }
+    if (result.public?.warning) console.log(`  Public warning: ${result.public.warning}`);
     if (result.worktree) console.log(`  Source: ${result.worktree}`);
     if (result.error) console.log(`  ${result.error}`);
   }
@@ -148,6 +153,7 @@ async function main() {
     cloud: { type: 'string' }, 'cloud-type': { type: 'string' }, location: { type: 'string' }, 'idle-minutes': { type: 'string' }, 'ttl-hours': { type: 'string' },
     provider: { type: 'string' }, adapter: { type: 'string' }, env: { type: 'string' }, profile: { type: 'string', multiple: true }, 'compose-file': { type: 'string', multiple: true },
     https: { type: 'boolean' }, 'https-port': { type: 'string' }, 'no-watch': { type: 'boolean' },
+    public: { type: 'string' }, 'all-owners': { type: 'boolean' }, 'dry-run': { type: 'boolean' },
     worktree: { type: 'string' }, branch: { type: 'string' }, ref: { type: 'string' }, endpoint: { type: 'string' },
     project: { type: 'boolean' }, bucket: { type: 'string' }, root: { type: 'string' }, region: { type: 'string' }, prefix: { type: 'string' },
     'addressing-style': { type: 'string' }, 'aws-profile': { type: 'string' }, 'access-key-env': { type: 'string' },
@@ -198,6 +204,24 @@ async function main() {
       await setEnvironmentSecret({ ...options, ...(values['from-env'] ? { fromEnv: values['from-env'] } : { stdin: process.stdin }) });
       display({ message: `Stored ${destination} for environment ${options.environment}.` }, values.json);
     } else throw new Error('Use env set KEY, env list, or env unset KEY.');
+    return;
+  }
+  if (type === 'public') {
+    const allowed = ['ssh', 'ssh-config', 'local', 'config', 'all-owners', 'dry-run', 'json'];
+    if (name !== 'prune' || destination || command.length || Object.keys(values).some(key => !allowed.includes(key))) {
+      throw new Error('Use agent-env public prune [--ssh HOST] [--ssh-config FILE] [--all-owners] [--dry-run].');
+    }
+    if (values.ssh && values.local) throw new Error('Select only one target: --ssh or --local.');
+    let config = {};
+    try { config = JSON.parse(await readFile(resolve(process.cwd(), values.config ?? 'agent-env.json'), 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT' || values.config) throw error; }
+    const configBox = config.public && typeof config.public === 'object' && !Array.isArray(config.public) ? config.public.box : undefined;
+    const box = validatePublicBox({ ...PUBLIC_BOX_DEFAULTS, ...(configBox ?? {}) });
+    const host = values.local ? undefined : (values.ssh ?? config.host);
+    if (host && !/^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$/.test(host)) throw new Error('Use an SSH alias or user@host. Configure ports and keys in SSH config.');
+    const sshConfig = values.local ? undefined : (values['ssh-config'] ? resolve(process.cwd(), values['ssh-config']) : config.sshConfig);
+    await ensureDaemon();
+    display(await request({ type: 'public-prune', host, sshConfig, box, allOwners: !!values['all-owners'], dryRun: !!values['dry-run'] }), values.json);
     return;
   }
   if (type === 'daemon' && name === 'stop') {

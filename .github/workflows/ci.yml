@@ -101,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [docker, compose, devcontainer, ssh, s3]
+        group: [docker, compose, devcontainer, ssh, public, s3]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -124,7 +124,7 @@ jobs:
         if: matrix.group == 'docker'
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install the real SSH fixture dependencies
-        if: matrix.group == 'ssh'
+        if: matrix.group == 'ssh' || matrix.group == 'public'
         run: |
           sudo apt-get update
           sudo apt-get install --yes openssh-server rsync

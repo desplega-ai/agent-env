@@ -6,17 +6,22 @@ import { setTimeout as delay } from 'node:timers/promises';
 export { delay };
 export const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 export function run(command, args, options = {}) {
+  const { input, ...spawnOptions } = options;
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], ...options });
+    const child = spawn(command, args, { stdio: [input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'], ...spawnOptions });
     let stdout = '', stderr = '';
     child.stdout?.on('data', data => { stdout += data; });
     child.stderr?.on('data', data => { stderr += data; if (options.combined) stdout += data; });
+    if (input !== undefined) {
+      child.stdin.on('error', error => { if (error.code !== 'EPIPE') reject(error); });
+      child.stdin.end(input);
+    }
     child.on('error', reject);
     child.on('close', code => {
       if (code === 0) return resolve(stdout.trimEnd());
       const output = options.errorStdout === false ? stderr.trimEnd()
         : options.combined ? stdout.trimEnd() : [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join('\n');
-      reject(Object.assign(new Error(`${command} failed (${code}): ${output}`), { exitCode: code ?? 1 }));
+      reject(Object.assign(new Error(`${command} failed (${code}): ${output}`), { exitCode: code ?? 1, output, stderr: stderr.trimEnd() }));
     });
   });
 }

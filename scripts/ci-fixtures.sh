@@ -8,7 +8,7 @@ if [[ ! -f "$fixture_root/.agent-env-ci-owned" || "$(cat "$fixture_root/.agent-e
   return 1
 fi
 
-if [[ "$fixture_group" == ssh ]]; then
+if [[ "$fixture_group" == ssh || "$fixture_group" == public ]]; then
   [[ "$(uname -s)" == Linux ]] || { echo 'The SSH fixture requires Linux.' >&2; return 1; }
   mkdir -p "$fixture_root/ssh/workspace with spaces"
   ssh-keygen -q -t ed25519 -N '' -f "$fixture_root/ssh/client"
@@ -78,6 +78,68 @@ EOF
     sleep 1
   done
   if [[ "$fixture_ready" != true ]]; then cat "$fixture_root/ssh/sshd.log" >&2; return 1; fi
+fi
+
+if [[ "$fixture_group" == public ]]; then
+  [[ "$(uname -s)" == Linux ]] || { echo 'The public fixture requires Linux.' >&2; return 1; }
+  mkdir -p "$fixture_root/caddy/agent-env.d" "$fixture_root/caddy/storage"
+  caddy_version='2.11.9'
+  caddy_sha256='5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb'
+  caddy_url="https://github.com/caddyserver/caddy/releases/download/v${caddy_version}/caddy_${caddy_version}_linux_amd64.tar.gz"
+  caddy_tgz="$fixture_root/caddy/caddy.tar.gz"
+  curl -fsSL "$caddy_url" -o "$caddy_tgz"
+  printf '%s  %s\n' "$caddy_sha256" "$caddy_tgz" | sha256sum -c - >/dev/null
+  tar -xzf "$caddy_tgz" -C "$fixture_root/caddy" caddy
+  rm -f "$caddy_tgz"
+  chmod 755 "$fixture_root/caddy/caddy"
+  caddy_admin_port=$(node --input-type=module -e 'import net from "node:net"; const s=net.createServer(); s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
+  caddy_http_port=$(node --input-type=module -e 'import net from "node:net"; const s=net.createServer(); s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
+  caddy_https_port=$(node --input-type=module -e 'import net from "node:net"; const s=net.createServer(); s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
+  caddy_user='preview'
+  caddy_password=$(node -e 'console.log(require("node:crypto").randomBytes(18).toString("hex"))')
+  caddy_hash=$("$fixture_root/caddy/caddy" hash-password --plaintext "$caddy_password")
+  cat > "$fixture_root/caddy/Caddyfile" <<EOF
+{
+	admin localhost:$caddy_admin_port
+	http_port $caddy_http_port
+	https_port $caddy_https_port
+	local_certs
+	skip_install_trust
+	storage file_system $fixture_root/caddy/storage
+}
+
+(agent_env_auth) {
+	@team_gate {
+		not method OPTIONS
+		not header Authorization "Bearer *"
+	}
+	basic_auth @team_gate {
+		$caddy_user $caddy_hash
+	}
+}
+
+fixture-existing.test {
+	respond "existing"
+}
+
+import $fixture_root/caddy/agent-env.d/*
+EOF
+  "$fixture_root/caddy/caddy" run --config "$fixture_root/caddy/Caddyfile" --adapter caddyfile --pidfile "$fixture_root/caddy/caddy.pid" > "$fixture_root/caddy/caddy.log" 2>&1 &
+  fixture_ready=false
+  for ((fixture_attempt=0; fixture_attempt<30; fixture_attempt++)); do
+    if curl -fsS "http://localhost:$caddy_admin_port/config/" >/dev/null 2>&1; then fixture_ready=true; break; fi
+    sleep 1
+  done
+  if [[ "$fixture_ready" != true ]]; then cat "$fixture_root/caddy/caddy.log" >&2; return 1; fi
+  AGENT_ENV_TEST_CADDY=$(node -e 'console.log(JSON.stringify({ dir: process.argv[1], caddyfile: process.argv[2], admin: process.argv[3], caddy: process.argv[4], httpsPort: Number(process.argv[5]), user: process.argv[6], password: process.argv[7] }))' \
+    "$fixture_root/caddy/agent-env.d" \
+    "$fixture_root/caddy/Caddyfile" \
+    "localhost:$caddy_admin_port" \
+    "$fixture_root/caddy/caddy" \
+    "$caddy_https_port" \
+    "$caddy_user" \
+    "$caddy_password")
+  export AGENT_ENV_TEST_CADDY
 fi
 
 if [[ "$fixture_group" == s3 ]]; then
