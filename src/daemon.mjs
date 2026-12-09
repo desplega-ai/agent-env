@@ -9,7 +9,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { home, socketPath, statePath } from './paths.mjs';
 import { hash, validName, validate } from './config.mjs';
 import { providerFor, disposeProviders } from './providers/index.mjs';
-import { RuntimeExtras, redact } from './runtime.mjs';
+import { RuntimeExtras, redact, serviceAlias } from './runtime.mjs';
+import { publish, unpublish } from './public.mjs';
 import { prepareCloud, sleepCloud, destroyCloud, commitCloud, disposeFailedCloud, cloudOptions } from './cloud.mjs';
 import { createProxy, createTcpProxy } from './proxy.mjs';
 import { cloudPeers, cloudCanSleep, maintainInstances, expireCloudMachine } from './maintenance.mjs';
@@ -114,6 +115,13 @@ async function connect(handle) {
   retries.delete(name);
   extras.watch(handle);
   await extras.refreshCertificates();
+  if (handle.spec.public) {
+    const result = await publish(providerFor(handle.spec), handle, owner);
+    handle.publicWarning = result.warning;
+    if (result.skipped) console.error(`agent-env: public route ${name}: reload skipped (unchanged)`);
+  } else {
+    delete handle.publicWarning;
+  }
 }
 function instance(name) {
   const handle = Object.hasOwn(state.instances, name) ? state.instances[name] : undefined;
@@ -131,12 +139,14 @@ function summary(handle) {
     environment: handle.spec.environment ?? handle.spec.environmentName,
     sync: handle.spec.host || handle.spec.provider === 'e2b' ? handle.syncError ?? (handle.spec.watch === false ? 'manual' : 'watching') : 'local files',
     cloud: handle.spec.cloud ? { serverId: handle.spec.cloud.serverId, expiresAt: handle.spec.cloud.expiresAt, sleeping: !!handle.sleeping } : undefined,
+    public: handle.spec.public ? { domain: handle.spec.public.domain, auth: handle.spec.public.auth ? 'on' : 'off', warning: handle.publicWarning } : undefined,
     recovery: handle.pending ? 'required' : undefined,
     error: redact(handle, errors.get(name) ?? (handle.pending ? `Startup interrupted. Run agent-env up ${name} to recover or agent-env rm ${name} --purge to remove owned resources.` : undefined)),
     services: Object.fromEntries(Object.entries(handle.services).map(([key, service]) => [key, {
       internal: !!service.internal,
       port: service.port, protocol: service.protocol,
       httpsUrl: service.protocol === 'http' && service.port ? extras.httpsUrl(name, key, primary) : undefined,
+      publicUrl: handle.spec.public && !service.internal && service.protocol === 'http' && service.port ? `https://${serviceAlias(name, key, primary)}.${handle.spec.public.domain}` : undefined,
       url: !service.port ? null : service.protocol === 'http' ? `http://${name}.localhost:${service.port}` : `tcp://localhost:${service.port}`,
       selected: routes.get(service.port)?.selected === name,
     }])),
@@ -228,6 +238,7 @@ async function action(message) {
         }
       }
       if (changed) {
+        if (handle.spec.public && !spec.public) await unpublish(provider, handle.spec, owner);
         await disconnect(spec.name);
         await provider.remove(handle, false);
         handle.removed = true;
@@ -276,6 +287,7 @@ async function action(message) {
       } else if (!handle && pending?.pending) handle = pending;
       if (handle) {
         if (['ALLOCATION_RUNNING', 'ALLOCATION_UNCERTAIN'].includes(error.code)) handle.pending = true;
+        if (handle.spec.public) await unpublish(provider, handle.spec, owner);
         await provider.stop(handle).catch(() => {});
         handle.running = false;
         await disconnect(spec.name);
@@ -321,6 +333,7 @@ async function action(message) {
   }
   if (type === 'down' || type === 'rm') {
     const handles = message.all ? Object.values(state.instances) : [instance(name)];
+    const unpublishErrors = [];
     for (const handle of handles) {
       if (state.instances[handle.spec.name] !== handle) continue;
       const provider = providerFor(handle.spec);
@@ -340,6 +353,10 @@ async function action(message) {
         continue;
       }
       extras.unwatch(handle.spec.name);
+      if (handle.spec.public) {
+        const result = await unpublish(provider, handle.spec, owner);
+        if (result.error) unpublishErrors.push(result.error);
+      }
       if (type === 'rm' && cloud && message.purge && !peers().length) {
         await disconnect(handle.spec.name);
         await destroyCloud(handle);
@@ -368,6 +385,7 @@ async function action(message) {
       }
       await save();
     }
+    if (unpublishErrors.length) throw new Error(`public route removed, but Caddy was not reloaded: ${unpublishErrors.join('; ')}`);
     return { message: type === 'rm' ? (handles.some(handle => handle.removed) ? 'Instance data remains. Use rm --purge to delete retained compute and data.' : 'Instances removed.') : 'Instances stopped. Data remains.' };
   }
   if (type === 'snapshot') {
@@ -418,6 +436,7 @@ async function action(message) {
     } catch (error) {
       errors.set(destination, error.message);
       if (handle) {
+        if (handle.spec.public) await unpublish(provider, handle.spec, owner);
         await provider.stop(handle).catch(() => {});
         handle.running = false;
         await disconnect(destination);

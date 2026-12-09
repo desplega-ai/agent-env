@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { discoverEnvironmentFiles, loadEnvironment, resolveEnvironment, stringList } from './environments.mjs';
 import { cloudOptions } from './cloud.mjs';
 import { validateCommands } from './commands.mjs';
+import { resolvePublic, validatePublic } from './public.mjs';
 
 export const hash = value => createHash('sha256').update(value).digest('hex').slice(0, 8);
 export function validName(value) {
@@ -18,6 +19,7 @@ export function validate(spec) {
   if (typeof spec.provider !== 'string' || !spec.provider) throw new Error('Specify a provider name.');
   validateCommands(spec);
   if (spec.host && !/^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$/.test(spec.host)) throw new Error('Use an SSH alias or user@host. Configure ports and keys in SSH config.');
+  validatePublic(spec);
   if (['compose', 'devcontainer'].includes(spec.provider)) {
     if (spec.provider === 'compose' && (!spec.compose || !stringList(spec.compose.files, 'compose-file').length)) throw new Error('Specify at least one Compose file.');
     if (!spec.services || !Object.keys(spec.services).length) throw new Error('Enable at least one service.');
@@ -105,6 +107,9 @@ export async function loadSpec(options = {}, command = []) {
     spec.cloud = cloudOptions(cloud);
   }
   if (options['ssh-config']) spec.sshConfig = resolve(cwd, options['ssh-config']);
+  const resolvedPublic = resolvePublic(config.public, options.public, process.env.AGENT_ENV_PUBLIC_DOMAIN);
+  if (resolvedPublic !== undefined) spec.public = resolvedPublic;
+  else delete spec.public;
   spec.envFiles = selectedFiles;
   // These values remain in memory and private daemon state. Initialization never writes them.
   spec.sensitiveValues = [];

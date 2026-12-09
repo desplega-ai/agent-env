@@ -53,6 +53,7 @@ Options:
   --version                         Show the installed package version
   --compose-file FILE, --profile NAME (repeat for multiple files or profiles)
   --https, --https-port PORT, --no-watch, --timeout SECONDS (startup, default 60)
+  --public DOMAIN                   Publish HTTP services at https://<name>.<DOMAIN> through Caddy on the target host
   --worktree PATH, --branch BRANCH, --ref REF
   --endpoint URL, --omit-mounts, --all, --purge
   --accept-uncertain                rm NAME only, after verifying allocation has stopped
@@ -124,10 +125,12 @@ function display(result, json) {
   else if ('output' in result) console.log(result.output);
   else if (result.message) console.log(result.message);
   else if (result.name) {
-    console.log(`${result.name} (${result.host}, ${result.connected ? 'connected' : result.running ? 'disconnected' : 'stopped'})`);
+    const publicMeta = result.public ? `, public${result.public.auth === 'off' ? ' auth: off' : ''}` : '';
+    console.log(`${result.name} (${result.host}, ${result.connected ? 'connected' : result.running ? 'disconnected' : 'stopped'}${publicMeta})`);
     for (const [name, service] of Object.entries(result.services)) {
-      console.log(`  ${name.padEnd(12)} ${service.httpsUrl ?? service.url ?? 'internal'}${service.selected ? '  [localhost selected]' : ''}${result.status ? `  ${result.status[name]}` : ''}`);
+      console.log(`  ${name.padEnd(12)} ${service.httpsUrl ?? service.url ?? 'internal'}${service.publicUrl ? `  ${service.publicUrl}` : ''}${service.selected ? '  [localhost selected]' : ''}${result.status ? `  ${result.status[name]}` : ''}`);
     }
+    if (result.public?.warning) console.log(`  Public warning: ${result.public.warning}`);
     if (result.worktree) console.log(`  Source: ${result.worktree}`);
     if (result.error) console.log(`  ${result.error}`);
   }
@@ -148,6 +151,7 @@ async function main() {
     cloud: { type: 'string' }, 'cloud-type': { type: 'string' }, location: { type: 'string' }, 'idle-minutes': { type: 'string' }, 'ttl-hours': { type: 'string' },
     provider: { type: 'string' }, adapter: { type: 'string' }, env: { type: 'string' }, profile: { type: 'string', multiple: true }, 'compose-file': { type: 'string', multiple: true },
     https: { type: 'boolean' }, 'https-port': { type: 'string' }, 'no-watch': { type: 'boolean' },
+    public: { type: 'string' },
     worktree: { type: 'string' }, branch: { type: 'string' }, ref: { type: 'string' }, endpoint: { type: 'string' },
     project: { type: 'boolean' }, bucket: { type: 'string' }, root: { type: 'string' }, region: { type: 'string' }, prefix: { type: 'string' },
     'addressing-style': { type: 'string' }, 'aws-profile': { type: 'string' }, 'access-key-env': { type: 'string' },
