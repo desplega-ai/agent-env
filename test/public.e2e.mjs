@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createCli, fixture, freePort, run, sshOptions, subprocess, until } from './helpers.mjs';
+import { createCli, docker, fixture, freePort, run, sshOptions, subprocess, until } from './helpers.mjs';
 
 const caddyFixture = JSON.parse(process.env.AGENT_ENV_TEST_CADDY || 'null');
 assert.ok(process.env.AGENT_ENV_TEST_SSH, 'Set AGENT_ENV_TEST_SSH.');
@@ -46,6 +47,24 @@ async function curlPublic(host, { auth, headers = [], method } = {}) {
 
 async function adminConfig() {
   return run('curl', ['-fsS', `http://${boxConfig.admin}/config/`]);
+}
+
+function daemonPid(stateHome) {
+  return new Promise((resolveResult, reject) => {
+    const req = http.request({ socketPath: join(stateHome, 'control.sock'), path: '/', method: 'POST', headers: { 'content-type': 'application/json' } }, async response => {
+      let body = '';
+      for await (const part of response) body += part;
+      resolveResult(JSON.parse(body).pid);
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify({ type: 'ping' }));
+  });
+}
+
+function countCaddyHosts(configJson) {
+  const parsed = JSON.parse(configJson);
+  const routes = parsed?.apps?.http?.servers?.srv0?.routes ?? [];
+  return routes.reduce((count, route) => count + (route.match ?? []).reduce((n, m) => n + (m.host?.length ?? 0), 0), 0);
 }
 
 async function exists(path) {
@@ -349,6 +368,81 @@ if (mode === 'tcp') {
 
   await cli(['rm', 'pub-stack', '--purge'], { cwd: composeDir });
   console.log('PASS: Phase 2 compose multi-service, resume, idempotent reconnect, and cross-owner collision.');
+
+  // 8. Phase 3: Boot reconcile after kill -9 + docker rm -f
+  const orphanDir = join(cwd, 'orphan-app');
+  await mkdir(orphanDir);
+  await writeFile(join(orphanDir, 'server.cjs'), echoScript);
+  await writeFile(join(orphanDir, 'agent-env.json'), JSON.stringify({
+    public: { domain, box: boxConfig, tlsWaitSeconds: 30 },
+    services: { web: { image: 'node:22-bookworm-slim', port: await freePort(), command: 'node server.cjs' } },
+  }));
+  await cli(['up', '--name', 'pub-orphan', ...ssh], { cwd: orphanDir });
+  const orphanRouteFile = join(boxConfig.dir, `${owner}--pub-orphan.caddy`);
+  assert.equal(await exists(orphanRouteFile), true);
+  const pid = await daemonPid(home);
+  process.kill(pid, 'SIGKILL');
+  await until(async () => {
+    try { process.kill(pid, 0); return false; } catch { return true; }
+  }, 10000);
+  const orphanContainers = (await docker(['ps', '-aq', '--filter', `label=agent-env.owner=${owner}`, '--filter', 'label=agent-env.instance=pub-orphan'])).split(/\s+/).filter(Boolean);
+  assert.ok(orphanContainers.length >= 1, 'Expected orphan container to exist before removal.');
+  await docker(['rm', '-f', ...orphanContainers]);
+  // Starting the daemon triggers boot restore (fails for deleted container) + boot reconcile
+  await cli(['list'], { cwd: orphanDir });
+  assert.equal(await exists(orphanRouteFile), false, 'Boot reconcile must delete orphan route file.');
+  await cli(['rm', 'pub-orphan', '--purge'], { cwd: orphanDir });
+
+  // 9. Phase 3: public prune --dry-run, positive/negative controls, and single reload
+  const foreignHome = join(directory, 'state-foreign-live');
+  const foreignDir = join(cwd, 'foreign-live-app');
+  await mkdir(foreignDir);
+  await writeFile(join(foreignDir, 'server.cjs'), echoScript);
+  await writeFile(join(foreignDir, 'agent-env.json'), JSON.stringify({
+    public: { domain, box: boxConfig, tlsWaitSeconds: 30 },
+    services: { web: { image: 'node:22-bookworm-slim', port: await freePort(), command: 'node server.cjs' } },
+  }));
+  const foreign = createCli(foreignDir, foreignHome);
+  try {
+    await foreign.cli(['up', '--name', 'pub-foreign-live', ...ssh]);
+    const foreignOwner = JSON.parse(await readFile(join(foreignHome, 'state.json'), 'utf8')).owner;
+    const foreignRouteFile = join(boxConfig.dir, `${foreignOwner}--pub-foreign-live.caddy`);
+    assert.equal(await exists(foreignRouteFile), true);
+
+    // Plant two stale foreign route files with no backing containers and load them into Caddy
+    const ghostPortA = await freePort();
+    const ghostPortB = await freePort();
+    const ghostA = 'deadbeef--ghost-a.caddy';
+    const ghostB = 'deadbeef--ghost-b.caddy';
+    await writeFile(join(boxConfig.dir, ghostA), `# agent-env owner=deadbeef instance=ghost-a created=2026-12-09T00:00:00Z version=0.6.1. Generated, do not edit.\nghost-a.${domain} {\n\timport agent_env_auth\n\treverse_proxy 127.0.0.1:${ghostPortA}\n}\n`);
+    await writeFile(join(boxConfig.dir, ghostB), `# agent-env owner=deadbeef instance=ghost-b created=2026-12-09T00:00:00Z version=0.6.1. Generated, do not edit.\nghost-b.${domain} {\n\timport agent_env_auth\n\treverse_proxy 127.0.0.1:${ghostPortB}\n}\n`);
+    await run(boxConfig.caddy, ['reload', '--config', boxConfig.caddyfile, '--adapter', 'caddyfile', '--address', boxConfig.admin]);
+    const hostCountBeforePrune = countCaddyHosts(await adminConfig());
+
+    // --dry-run lists without deleting
+    const dry = await cli(['public', 'prune', ...ssh, '--all-owners', '--dry-run'], { cwd: orphanDir });
+    assert.equal(dry.dryRun, true);
+    assert.deepEqual(dry.wouldRemove.sort(), [ghostA, ghostB]);
+    assert.equal(await exists(join(boxConfig.dir, ghostA)), true);
+    assert.equal(await exists(join(boxConfig.dir, ghostB)), true);
+    assert.equal(await exists(foreignRouteFile), true);
+    assert.equal(countCaddyHosts(await adminConfig()), hostCountBeforePrune);
+
+    // Real prune --all-owners removes both ghosts in one reload and keeps live foreign owner
+    const pruned = await cli(['public', 'prune', ...ssh, '--all-owners'], { cwd: orphanDir });
+    assert.equal(pruned.dryRun, false);
+    assert.equal(pruned.reloaded, true);
+    assert.deepEqual(pruned.removed.sort(), [ghostA, ghostB]);
+    assert.equal(await exists(join(boxConfig.dir, ghostA)), false);
+    assert.equal(await exists(join(boxConfig.dir, ghostB)), false);
+    assert.equal(await exists(foreignRouteFile), true, 'Live foreign route must survive prune --all-owners.');
+    assert.equal(countCaddyHosts(await adminConfig()), hostCountBeforePrune - 2, 'Prune must remove both ghost sites in one reload.');
+    assert.equal((await curlPublic(`pub-foreign-live.${domain}`, { auth: authPair })).status, 200);
+  } finally {
+    await foreign.invoke(['rm', '--all', '--purge'], false);
+    await foreign.invoke(['daemon', 'stop'], false);
+  }
+  console.log('PASS: Phase 3 boot reconcile, dry-run, and cross-owner public prune.');
 } finally {
   await test.cleanup();
 }

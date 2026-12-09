@@ -10,7 +10,7 @@ import { home, socketPath, statePath } from './paths.mjs';
 import { hash, validName, validate } from './config.mjs';
 import { providerFor, disposeProviders } from './providers/index.mjs';
 import { RuntimeExtras, redact, serviceAlias } from './runtime.mjs';
-import { publish, unpublish } from './public.mjs';
+import { PUBLIC_BOX_DEFAULTS, prune, publish, unpublish, validatePublicBox } from './public.mjs';
 import { prepareCloud, sleepCloud, destroyCloud, commitCloud, disposeFailedCloud, cloudOptions } from './cloud.mjs';
 import { createProxy, createTcpProxy } from './proxy.mjs';
 import { cloudPeers, cloudCanSleep, maintainInstances, expireCloudMachine } from './maintenance.mjs';
@@ -450,7 +450,24 @@ async function action(message) {
       throw error;
     } finally { if (temporary) await rm(temporary, { recursive: true, force: true }); }
   }
-  if (['logs', 'sync'].includes(type)) {
+  if (type === 'public-prune') {
+    const box = validatePublicBox({ ...PUBLIC_BOX_DEFAULTS, ...(message.box ?? {}) });
+    const spec = { provider: 'docker', host: message.host, sshConfig: message.sshConfig, public: { box } };
+    const result = await prune({
+      provider: providerFor(spec),
+      spec,
+      owner,
+      instances: state.instances,
+      isLive: (instName, handle) => !!(handle?.running && connections.has(instName)),
+      allOwners: !!message.allOwners,
+      dryRun: !!message.dryRun,
+    });
+    const text = result.dryRun
+      ? (result.wouldRemove.length ? `Would remove ${result.wouldRemove.length} stale public route(s): ${result.wouldRemove.join(', ')}` : 'No stale public routes found.')
+      : (result.removed.length ? `Removed ${result.removed.length} stale public route(s): ${result.removed.join(', ')}` : 'No stale public routes found.');
+    return { ...result, message: text };
+  }
+  if (type === 'logs' || type === 'sync') {
     const handle = instance(name);
     const provider = providerFor(handle.spec);
     activity(name);
@@ -556,6 +573,27 @@ queue = (async () => {
   }
   if (state.httpsPort !== undefined) await extras.enableHttps(state.httpsPort);
   if (state.uiPort !== undefined) await extras.enableUi(state.uiPort);
+  const publicBoxes = new Map();
+  for (const handle of Object.values(state.instances)) {
+    if (!handle.spec?.public?.box) continue;
+    const key = JSON.stringify([handle.spec.host ?? '', handle.spec.sshConfig ?? '', handle.spec.public.box]);
+    if (!publicBoxes.has(key)) publicBoxes.set(key, { host: handle.spec.host, sshConfig: handle.spec.sshConfig, box: handle.spec.public.box });
+  }
+  for (const entry of publicBoxes.values()) {
+    try {
+      await prune({
+        provider: providerFor({ provider: 'docker' }),
+        spec: { provider: 'docker', host: entry.host, sshConfig: entry.sshConfig, public: { box: entry.box } },
+        owner,
+        instances: state.instances,
+        isLive: (instName, handle) => !!(handle?.running && connections.has(instName)),
+        allOwners: false,
+        dryRun: false,
+      });
+    } catch (error) {
+      console.error(`agent-env: public boot reconcile failed: ${error.message}`);
+    }
+  }
   await save();
 })().catch(error => console.error(error.message));
 

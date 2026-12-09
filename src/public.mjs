@@ -52,6 +52,32 @@ if ! out=$($caddy validate --config "$caddyfile" --adapter caddyfile 2>&1); then
 if ! out=$($caddy reload --config "$caddyfile" --adapter caddyfile --address "$admin" 2>&1); then printf '%s\\n' "$out" >&2; exit 5; fi
 echo 'agent-env: reloaded'`;
 
+const LIST_ROUTES_SCRIPT = `set -eu
+dir=$1
+[ -d "$dir" ] || exit 0
+for f in "$dir"/*--*.caddy; do
+  [ -f "$f" ] || continue
+  printf '===AGENT_ENV_ROUTE:%s===\\n' "$(basename "$f")"
+  cat "$f"
+  printf '\\n'
+done`;
+
+const PRUNE_SCRIPT = `set -eu
+dir=$1; caddyfile=$2; admin=$3; caddy=$4; shift 4
+exec 9<"$dir"; flock -w 30 9 || { echo "agent-env: $dir is locked" >&2; exit 2; }
+removed=0
+for file in "$@"; do
+  target="$dir/$file"
+  if [ -f "$target" ]; then
+    rm -f "$target"
+    removed=1
+  fi
+done
+if [ "$removed" -eq 0 ]; then echo 'agent-env: nothing removed'; exit 0; fi
+if ! out=$($caddy validate --config "$caddyfile" --adapter caddyfile 2>&1); then printf '%s\\n' "$out" >&2; exit 4; fi
+if ! out=$($caddy reload --config "$caddyfile" --adapter caddyfile --address "$admin" 2>&1); then printf '%s\\n' "$out" >&2; exit 5; fi
+echo 'agent-env: reloaded'`;
+
 function plainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -258,4 +284,103 @@ export async function unpublish(provider, spec, owner) {
       error: mapScriptError(error).message,
     };
   }
+}
+
+export async function listRoutes(provider, spec) {
+  const box = validatePublicBox({ ...PUBLIC_BOX_DEFAULTS, ...(spec?.public?.box ?? {}) });
+  const output = await execOnBox(provider, spec, ['sh', '-c', LIST_ROUTES_SCRIPT, 'agent-env-public', box.dir]);
+  if (!output) return [];
+  const routes = [];
+  const sections = output.split(/^===AGENT_ENV_ROUTE:([^=\n]+)===\n/m);
+  for (let index = 1; index < sections.length; index += 2) {
+    const file = sections[index];
+    const body = sections[index + 1] ?? '';
+    const fileMatch = /^([a-z0-9-]+)--([a-z][a-z0-9-]{0,47})\.caddy$/.exec(file);
+    if (!fileMatch) continue;
+    const headerLine = body.split('\n')[0] ?? '';
+    const headerMatch = /^# agent-env owner=([a-z0-9-]+) instance=([a-z][a-z0-9-]{0,47})\b/.exec(headerLine);
+    if (!headerMatch || headerMatch[1] !== fileMatch[1] || headerMatch[2] !== fileMatch[2]) continue;
+    const ports = [];
+    for (const match of body.matchAll(/reverse_proxy\s+127\.0\.0\.1:(\d+)\b/g)) {
+      const port = Number(match[1]);
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) ports.push(port);
+    }
+    routes.push({ file, owner: fileMatch[1], instance: fileMatch[2], ports });
+  }
+  return routes;
+}
+
+export async function prune({ provider, spec, owner, instances = {}, isLive, allOwners = false, dryRun = false }) {
+  const box = validatePublicBox({ ...PUBLIC_BOX_DEFAULTS, ...(spec?.public?.box ?? {}) });
+  const targetSpec = { ...spec, public: { ...(spec?.public ?? {}), box } };
+  const routes = await listRoutes(provider, targetSpec);
+  const stale = [];
+  const kept = [];
+  const foreignPorts = new Map();
+
+  async function livePortsFor(foreignOwner) {
+    if (!foreignPorts.has(foreignOwner)) {
+      const output = await execOnBox(provider, targetSpec, [
+        'docker', 'ps', '--filter', `label=agent-env.owner=${foreignOwner}`, '--format', '{{.Ports}}',
+      ]);
+      const ports = new Set();
+      for (const match of output.matchAll(/:(\d+)->/g)) ports.add(Number(match[1]));
+      foreignPorts.set(foreignOwner, ports);
+    }
+    return foreignPorts.get(foreignOwner);
+  }
+
+  for (const route of routes) {
+    if (route.owner === owner) {
+      const handle = Object.hasOwn(instances, route.instance) ? instances[route.instance] : undefined;
+      const sameBox = !!handle
+        && (handle.spec?.host ?? '') === (targetSpec.host ?? '')
+        && handle.spec?.public?.box?.dir === box.dir;
+      const live = sameBox && (isLive ? isLive(route.instance, handle) : !!handle.running);
+      if (live) kept.push(route);
+      else stale.push(route);
+    } else if (!allOwners) {
+      kept.push(route);
+    } else {
+      const livePorts = await livePortsFor(route.owner);
+      const alive = route.ports.length > 0 && route.ports.some(port => livePorts.has(port));
+      if (alive) kept.push(route);
+      else stale.push(route);
+    }
+  }
+
+  if (dryRun) {
+    return {
+      dryRun: true,
+      removed: [],
+      wouldRemove: stale.map(item => item.file),
+      kept: kept.map(item => item.file),
+      reloaded: false,
+    };
+  }
+  if (!stale.length) {
+    return {
+      dryRun: false,
+      removed: [],
+      wouldRemove: [],
+      kept: kept.map(item => item.file),
+      reloaded: false,
+    };
+  }
+  let output;
+  try {
+    output = await execOnBox(provider, targetSpec, [
+      'sh', '-c', PRUNE_SCRIPT, 'agent-env-public',
+      box.dir, box.caddyfile, box.admin, box.caddy, ...stale.map(item => item.file),
+    ]);
+  } catch (error) {
+    throw mapScriptError(error);
+  }
+  return {
+    dryRun: false,
+    removed: stale.map(item => item.file),
+    wouldRemove: [],
+    kept: kept.map(item => item.file),
+    reloaded: output.includes('reloaded'),
+  };
 }
