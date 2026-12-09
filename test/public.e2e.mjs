@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fixture, freePort, run, sshOptions, subprocess } from './helpers.mjs';
+import { createCli, fixture, freePort, run, sshOptions, subprocess, until } from './helpers.mjs';
 
 const caddyFixture = JSON.parse(process.env.AGENT_ENV_TEST_CADDY || 'null');
 assert.ok(process.env.AGENT_ENV_TEST_SSH, 'Set AGENT_ENV_TEST_SSH.');
@@ -216,6 +216,139 @@ try {
   await cli(['rm', 'pub-open', '--purge'], { cwd: noAuthDir });
 
   console.log('PASS: Phase 1 public preview routes, auth, resume, validate guards, and opt-out.');
+
+  // 7. Phase 2: Compose stack with two HTTP routes + one TCP route
+  const composeDir = join(cwd, 'compose-app');
+  await mkdir(composeDir);
+  const composeWebPort = await freePort();
+  const composeApiPort = await freePort();
+  const composeTcpPort = await freePort();
+  await writeFile(join(composeDir, 'server.cjs'), `
+const http = require('node:http');
+const net = require('node:net');
+const mode = process.env.MODE || 'http';
+const port = Number(process.env.PORT || 3000);
+if (mode === 'tcp') {
+  net.createServer(socket => { socket.end('tcp-ok'); }).listen(port, '0.0.0.0');
+} else {
+  http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ service: process.env.SERVICE_NAME, host: req.headers.host }));
+  }).listen(port, '0.0.0.0');
+}
+`.trim());
+  await writeFile(join(composeDir, 'compose.yaml'), `services:
+  web:
+    image: node:22-bookworm-slim
+    working_dir: /workspace
+    command: ["node", "server.cjs"]
+    environment:
+      PORT: "3000"
+      SERVICE_NAME: web
+    volumes:
+      - .:/workspace:ro
+    ports:
+      - "127.0.0.1:${composeWebPort}:3000"
+  api:
+    image: node:22-bookworm-slim
+    working_dir: /workspace
+    command: ["node", "server.cjs"]
+    environment:
+      PORT: "8080"
+      SERVICE_NAME: api
+    volumes:
+      - .:/workspace:ro
+    ports:
+      - "127.0.0.1:${composeApiPort}:8080"
+  db:
+    image: node:22-bookworm-slim
+    working_dir: /workspace
+    command: ["node", "server.cjs"]
+    environment:
+      MODE: tcp
+      PORT: "5432"
+    volumes:
+      - .:/workspace:ro
+    ports:
+      - "127.0.0.1:${composeTcpPort}:5432"
+`);
+  await writeFile(join(composeDir, 'agent-env.json'), JSON.stringify({
+    provider: 'compose',
+    public: { domain, box: boxConfig, tlsWaitSeconds: 30 },
+  }));
+
+  const stackUp = await cli(['up', '--name', 'pub-stack', ...ssh], { cwd: composeDir });
+  const stackWebHost = `pub-stack.${domain}`;
+  const stackApiHost = `pub-stack--api.${domain}`;
+  assert.equal(stackUp.services.web.publicUrl, `https://${stackWebHost}`);
+  assert.equal(stackUp.services.api.publicUrl, `https://${stackApiHost}`);
+  assert.equal(stackUp.services.db.publicUrl, undefined, 'TCP service must not have a publicUrl.');
+
+  const stackRouteFile = join(boxConfig.dir, `${owner}--pub-stack.caddy`);
+  const stackRouteBefore = await readFile(stackRouteFile, 'utf8');
+  assert.ok(stackRouteBefore.includes(`${stackWebHost} {`));
+  assert.ok(stackRouteBefore.includes(`${stackApiHost} {`));
+  assert.ok(!stackRouteBefore.includes(`pub-stack--db.${domain}`), 'TCP route must not have a site block.');
+
+  const stackWebResp = await curlPublic(stackWebHost, { auth: authPair });
+  assert.equal(stackWebResp.status, 200);
+  assert.equal(JSON.parse(stackWebResp.body).service, 'web');
+  const stackApiResp = await curlPublic(stackApiHost, { auth: authPair });
+  assert.equal(stackApiResp.status, 200);
+  assert.equal(JSON.parse(stackApiResp.body).service, 'api');
+
+  // stop then resume: ports change and both hosts return 200
+  await cli(['down', 'pub-stack'], { cwd: composeDir });
+  assert.equal(await exists(stackRouteFile), false);
+  await cli(['up', 'pub-stack'], { cwd: composeDir });
+  const stackRouteAfter = await readFile(stackRouteFile, 'utf8');
+  assert.notEqual(stackRouteAfter, stackRouteBefore, 'Compose resume should update upstream hostPorts.');
+  assert.equal((await curlPublic(stackWebHost, { auth: authPair })).status, 200);
+  assert.equal((await curlPublic(stackApiHost, { auth: authPair })).status, 200);
+
+  // Kill SSH tunnel -> maintenance reconnect -> mtime unchanged and "reload skipped" logged
+  const mtimeBefore = (await stat(stackRouteFile)).mtimeMs;
+  const hostPortMatch = /reverse_proxy 127\.0\.0\.1:(\d+)/.exec(stackRouteAfter);
+  assert.ok(hostPortMatch, 'Route file must contain a reverse_proxy loopback port.');
+  const psOutput = await run('ps', ['-eo', 'pid=,args=']);
+  const tunnelPids = psOutput.split('\n')
+    .filter(line => line.includes(`127.0.0.1:${hostPortMatch[1]}`) && line.includes('ssh'))
+    .map(line => Number(line.trim().split(/\s+/)[0]))
+    .filter(pid => Number.isInteger(pid) && pid > 1);
+  assert.ok(tunnelPids.length >= 1, `Expected at least one SSH tunnel for port ${hostPortMatch[1]}.`);
+  for (const pid of tunnelPids) process.kill(pid, 'SIGTERM');
+
+  await until(async () => {
+    const log = await readFile(join(home, 'daemon.log'), 'utf8').catch(() => '');
+    if (!log.includes('reload skipped (unchanged)')) return false;
+    const current = (await cli(['list'], { cwd: composeDir })).find(item => item.name === 'pub-stack');
+    return !!current?.connected;
+  }, 30000);
+  const mtimeAfter = (await stat(stackRouteFile)).mtimeMs;
+  assert.equal(mtimeAfter, mtimeBefore, 'Route file mtime must not change on idempotent reconnect.');
+
+  // Cross-owner name collision: second AGENT_ENV_HOME with same instance name fails; first keeps serving
+  const secondHome = join(directory, 'state-owner-2');
+  const secondDir = join(cwd, 'collision-app');
+  await mkdir(secondDir);
+  await writeFile(join(secondDir, 'server.cjs'), echoScript);
+  await writeFile(join(secondDir, 'agent-env.json'), JSON.stringify({
+    public: { domain, box: boxConfig, tlsWaitSeconds: 15 },
+    services: { web: { image: 'node:22-bookworm-slim', port: await freePort(), command: 'node server.cjs' } },
+  }));
+  const second = createCli(secondDir, secondHome);
+  try {
+    const collision = await second.invoke(['up', '--name', 'pub-stack', ...ssh], false);
+    assert.notEqual(collision.code, 0);
+    assert.match(collision.stderr, /published by another agent-env/);
+    assert.equal((await curlPublic(stackWebHost, { auth: authPair })).status, 200);
+  } finally {
+    await second.invoke(['rm', '--all', '--purge'], false);
+    await second.invoke(['daemon', 'stop'], false);
+  }
+
+  await cli(['rm', 'pub-stack', '--purge'], { cwd: composeDir });
+  console.log('PASS: Phase 2 compose multi-service, resume, idempotent reconnect, and cross-owner collision.');
 } finally {
   await test.cleanup();
 }
