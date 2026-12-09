@@ -359,7 +359,7 @@ if (mode === 'tcp') {
   assert.equal(mtimeAfter, mtimeBefore, 'Route file mtime must not change on idempotent reconnect.');
 
   // Cross-owner name collision: second AGENT_ENV_HOME with same instance name fails; first keeps serving
-  const secondHome = join(directory, 'state-owner-2');
+  const secondHome = join(directory, 's2');
   const secondDir = join(cwd, 'collision-app');
   await mkdir(secondDir);
   await writeFile(join(secondDir, 'server.cjs'), echoScript);
@@ -406,7 +406,7 @@ if (mode === 'tcp') {
   await cli(['rm', 'pub-orphan', '--purge'], { cwd: orphanDir });
 
   // 9. Phase 3: public prune --dry-run, positive/negative controls, and single reload
-  const foreignHome = join(directory, 'state-foreign-live');
+  const foreignHome = join(directory, 's3');
   const foreignDir = join(cwd, 'foreign-live-app');
   await mkdir(foreignDir);
   await writeFile(join(foreignDir, 'server.cjs'), echoScript);
