@@ -7,7 +7,7 @@ import { basename, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { compareVersions, parseVersion } from './release-version.mjs';
 
-const run = (command, args, options = {}) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...options }).trim();
+const run = (command, args, options = {}) => (execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...options }) ?? '').trim();
 assert.equal(process.env.GITHUB_REPOSITORY, 'desplega-ai/agent-env');
 assert.equal(process.env.GITHUB_REF, 'refs/heads/master');
 assert.ok(['push', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME));
