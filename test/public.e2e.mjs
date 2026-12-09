@@ -132,6 +132,7 @@ try {
   );
   assert.equal(payload.headers['x-forwarded-proto'], 'https');
   assert.equal(payload.headers.origin, `https://localhost:${webPort}`);
+  assert.equal(payload.env.AGENT_ENV_PUBLIC_URL_WEB, `https://${expectedHost}`, 'Docker container must receive AGENT_ENV_PUBLIC_URL_WEB.');
 
   // stop removes route file and stops routing; resume re-creates with new hostPort
   await cli(['down', 'pub-demo'], { cwd: dockerDir });
@@ -252,7 +253,12 @@ if (mode === 'tcp') {
 } else {
   http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ service: process.env.SERVICE_NAME, host: req.headers.host }));
+    res.end(JSON.stringify({
+      service: process.env.SERVICE_NAME,
+      host: req.headers.host,
+      publicWeb: process.env.PUBLIC_WEB_URL,
+      publicApi: process.env.PUBLIC_API_URL,
+    }));
   }).listen(port, '0.0.0.0');
 }
 `.trim());
@@ -264,6 +270,8 @@ if (mode === 'tcp') {
     environment:
       PORT: "3000"
       SERVICE_NAME: web
+      PUBLIC_WEB_URL: \${AGENT_ENV_PUBLIC_URL_WEB:-}
+      PUBLIC_API_URL: \${AGENT_ENV_PUBLIC_URL_API:-}
     volumes:
       - .:/workspace:ro
     ports:
@@ -311,7 +319,10 @@ if (mode === 'tcp') {
 
   const stackWebResp = await curlPublic(stackWebHost, { auth: authPair });
   assert.equal(stackWebResp.status, 200);
-  assert.equal(JSON.parse(stackWebResp.body).service, 'web');
+  const stackWebBody = JSON.parse(stackWebResp.body);
+  assert.equal(stackWebBody.service, 'web');
+  assert.equal(stackWebBody.publicWeb, `https://${stackWebHost}`, 'Compose interpolation must receive AGENT_ENV_PUBLIC_URL_WEB.');
+  assert.equal(stackWebBody.publicApi, `https://${stackApiHost}`, 'Compose interpolation must receive AGENT_ENV_PUBLIC_URL_API.');
   const stackApiResp = await curlPublic(stackApiHost, { auth: authPair });
   assert.equal(stackApiResp.status, 200);
   assert.equal(JSON.parse(stackApiResp.body).service, 'api');

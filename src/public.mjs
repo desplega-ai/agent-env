@@ -185,6 +185,22 @@ export function publicHosts(handle) {
   });
 }
 
+export function publicEnvVars(spec) {
+  const domain = spec?.public?.domain;
+  if (!domain || !spec?.services) return {};
+  const entries = Object.entries(spec.services)
+    .filter(([, service]) => !service.internal && (service.protocol ?? 'http') === 'http' && service.port);
+  if (!entries.length) return {};
+  const primary = entries[0][0];
+  const env = {};
+  for (const [name] of entries) {
+    const alias = serviceAlias(spec.name, name, primary);
+    const key = `AGENT_ENV_PUBLIC_URL_${name.toUpperCase().replaceAll('-', '_')}`;
+    env[key] = `https://${alias}.${domain}`;
+  }
+  return env;
+}
+
 export function render(handle, owner, { created = handle.publicCreated ?? new Date().toISOString() } = {}) {
   validatePublic(handle.spec);
   if (!OWNER_RE.test(owner ?? '')) throw new Error('Public routes require a valid owner identifier.');

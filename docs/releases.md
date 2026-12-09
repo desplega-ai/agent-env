@@ -24,6 +24,7 @@ The `CI` job requires all these jobs to succeed:
 | Compose | Linux, latest Node LTS | Docker Compose |
 | Dev Containers | Linux, latest Node LTS | Docker, bundled Dev Containers CLI |
 | SSH | Linux, latest Node LTS | Dedicated localhost sshd, Docker, Compose, rsync, build recovery and workspace cleanup |
+| Public | Linux, latest Node LTS | Dedicated localhost sshd, pinned Caddy, Docker, Compose |
 | S3 | Linux, latest Node LTS | Docker Compose, AWS CLI, disposable SeaweedFS |
 
 Core tests install the bundled skill with the real skills installer into a temporary project.
@@ -57,6 +58,7 @@ AGENT_ENV_CLI=/absolute/prefix/node_modules/.bin/agent-env AGENT_ENV_SDK_TARBALL
 AGENT_ENV_CLI=/absolute/prefix/node_modules/.bin/agent-env node test/run.mjs compose
 AGENT_ENV_CLI=/absolute/prefix/node_modules/.bin/agent-env node test/run.mjs devcontainer
 AGENT_ENV_CLI=/absolute/prefix/node_modules/.bin/agent-env node test/run.mjs ssh
+AGENT_ENV_CLI=/absolute/prefix/node_modules/.bin/agent-env node test/run.mjs public
 AGENT_ENV_CLI=/absolute/prefix/node_modules/.bin/agent-env node test/run.mjs s3
 AGENT_ENV_CLI=/absolute/prefix/node_modules/.bin/agent-env node test/run.mjs cloud
 ```
@@ -78,6 +80,7 @@ The wrapper supplies these variables:
 | All | `AGENT_ENV_CLI`, `AGENT_ENV_HOME`, `TMPDIR`, isolated npm and XDG directories |
 | Docker | `AGENT_ENV_TEST_SANDBOX=1`, `AGENT_ENV_SDK_TARBALL` |
 | SSH | `AGENT_ENV_TEST_SSH=agent-env-ci`, `AGENT_ENV_TEST_SSH_CONFIG`, `AGENT_ENV_TEST_RECOVERY_SSH`, `AGENT_ENV_TEST_RECOVERY_SSH_CONFIG` |
+| Public | `AGENT_ENV_TEST_SSH=agent-env-ci`, `AGENT_ENV_TEST_SSH_CONFIG`, `AGENT_ENV_TEST_CADDY` (pinned Caddy binary, temporary Caddyfile, route directory, admin address, HTTPS port, random test credentials) |
 | S3 | `AGENT_ENV_TEST_S3=s3://agent-env-ci/snapshots`, `AGENT_ENV_TEST_S3_ENDPOINT`, temporary AWS credentials |
 | Cloud | `AGENT_ENV_TEST_CLOUD=1`, `HCLOUD_TOKEN` from the protected environment |
 

@@ -100,6 +100,19 @@ curl --cacert ~/.local/state/agent-env/tls/ca.pem \
 Use `$AGENT_ENV_HOME/tls/ca.pem` instead when the state directory was overridden.
 Some browsers and runtimes use separate certificate stores.
 
+## Public previews
+
+```sh
+agent-env up --name demo --ssh dev-host --public env.example.com
+agent-env public prune --ssh dev-host --all-owners --dry-run
+```
+
+`--public DOMAIN` (or `public` in `agent-env.json` or `AGENT_ENV_PUBLIC_DOMAIN`) publishes HTTP services through Caddy on the target host at `https://demo.<DOMAIN>` (primary) and `https://demo--<service>.<DOMAIN>` (other HTTP services).
+`agent-env` writes one `<owner>--<name>.caddy` file in `/etc/caddy/agent-env.d/`, runs `caddy validate` on the full Caddyfile before reloading Caddy, and removes the route file on `down` or `rm`.
+It injects `AGENT_ENV_PUBLIC_URL_<SERVICE>` (non-secret) into `spec.env` for Docker services and Compose interpolation.
+Public previews require a host running Caddy with the `(agent_env_auth)` snippet and wildcard DNS. They are not supported with `--cloud`, `e2b`, or `devcontainer` over `--ssh`.
+See [public preview setup and troubleshooting](https://github.com/desplega-ai/agent-env/blob/master/docs/public-previews.md).
+
 ## Forks
 
 Stop the source before copying database volumes:

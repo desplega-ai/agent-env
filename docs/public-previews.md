@@ -137,6 +137,11 @@ This keeps CORS preflights working and allows APIs that authenticate with their 
 To disable auth for a single instance, set `"public": { "domain": "<domain>", "auth": false }` in `agent-env.json`.
 There is no CLI flag to disable auth; `agent-env list` marks those instances with `auth: off`.
 
+### Upgrading auth to SSO (`forward_auth`)
+
+To replace the shared password with GitHub org SSO or another identity provider (for example, `oauth2-proxy` with cookie domain `.<domain>`), replace the body of `(agent_env_auth)` in `/etc/caddy/Caddyfile` with a `forward_auth` directive and reload Caddy.
+No `agent-env` configuration change or release is needed.
+
 ## Use it
 
 Pass `--public <domain>` on startup, or configure `public` in `agent-env.json` (or `AGENT_ENV_PUBLIC_DOMAIN` in your shell):
@@ -171,6 +176,25 @@ Stop or remove the instance to delete its route file and reload Caddy:
 agent-env down demo
 agent-env rm demo
 ```
+
+### Public URL environment variables
+
+When `public` is enabled, `agent-env` injects `AGENT_ENV_PUBLIC_URL_<SERVICE>` into `spec.env` for every HTTP service (service name uppercased, `-` replaced with `_`), for example `AGENT_ENV_PUBLIC_URL_WEB=https://demo.<domain>` and `AGENT_ENV_PUBLIC_URL_API=https://demo--api.<domain>`.
+Docker services receive these variables directly, and Compose interpolation picks them up (for example `CORS_ALLOWED_ORIGINS: http://localhost:4574${AGENT_ENV_PUBLIC_URL_UI:+,${AGENT_ENV_PUBLIC_URL_UI}}` and `APP_URL: ${AGENT_ENV_PUBLIC_URL_UI:-http://localhost:4574}`).
+These URLs are not treated as secrets.
+
+### Cleaning up stale routes (optional box cron)
+
+Daemon startup reconciles its own stale routes automatically.
+To sweep routes left behind by vanished controllers across all owners, run:
+
+```sh
+agent-env public prune --all-owners --dry-run
+agent-env public prune --all-owners
+```
+
+`--all-owners` deletes another owner's route file only when `docker ps --filter label=agent-env.owner=<owner>` shows no running container publishing any of that file's upstream loopback ports.
+On a shared box where `agent-env` is installed locally, you can run `agent-env public prune --all-owners` from an hourly cron job or systemd timer as the box user.
 
 ## When things fail
 

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { discoverEnvironmentFiles, loadEnvironment, resolveEnvironment, stringList } from './environments.mjs';
 import { cloudOptions } from './cloud.mjs';
 import { validateCommands } from './commands.mjs';
-import { resolvePublic, validatePublic } from './public.mjs';
+import { publicEnvVars, resolvePublic, validatePublic } from './public.mjs';
 
 export const hash = value => createHash('sha256').update(value).digest('hex').slice(0, 8);
 export function validName(value) {
@@ -121,7 +121,9 @@ export async function loadSpec(options = {}, command = []) {
   if (spec.provider === 'devcontainer' || devcontainer) {
     if (command.length || config.services || composeFiles.length || options.profile) throw new Error('Use native Dev Container configuration for services and startup commands.');
     spec.env = await loadEnvironment({ cwd, environment, files: spec.envFiles, values: config.env, sensitiveValues: spec.sensitiveValues });
-    return validate(await resolveDevcontainerSpec({ ...spec, provider: 'devcontainer' }));
+    const resolved = await resolveDevcontainerSpec({ ...spec, provider: 'devcontainer' });
+    if (resolved.public) resolved.env = { ...publicEnvVars(resolved), ...resolved.env };
+    return validate(resolved);
   }
   if (!command.length && (spec.provider === 'compose' || !config.provider && config.compose || composeFiles.length || detected.length)) {
     if (config.services) throw new Error('Use Compose override files for service configuration. Use env and compose.routes in agent-env.json.');
@@ -143,6 +145,7 @@ export async function loadSpec(options = {}, command = []) {
     spec.services = { web: { ...(spec.provider === 'e2b' ? {} : { image: options.image ?? 'node:22-bookworm-slim', volumes: { dependencies: '/workspace/node_modules', cache: '/root/.npm' } }),
       port: Number(options.port ?? 3000), command: command.map(value => `'${value.replaceAll("'", "'\\''")}'`).join(' ') } };
   }
+  if (spec.public) spec.env = { ...publicEnvVars(spec), ...spec.env };
   for (const service of Object.values(spec.services ?? {})) {
     service.env = { ...spec.env, ...await loadEnvironment({ cwd, environment, values: service.env, includeStored: false, sensitiveValues: spec.sensitiveValues }) };
   }
